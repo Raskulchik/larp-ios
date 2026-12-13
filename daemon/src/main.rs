@@ -78,6 +78,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/liked/sync", post(dbapi::sync_liked))
         .route("/api/yandex-likes", get(dbapi::yandex_likes))
         .route("/api/rpc/state", post(rpc_state))
+        .route("/api/stats/event", post(dbapi::stats_event))
         .route(
             "/api/playlists",
             get(dbapi::list_playlists).post(dbapi::create_playlist),

@@ -87,6 +87,24 @@ impl Database {
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            CREATE TABLE IF NOT EXISTS track_stats (
+                source TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                listened_ms INTEGER NOT NULL DEFAULT 0,
+                completed_count INTEGER NOT NULL DEFAULT 0,
+                skip_count INTEGER NOT NULL DEFAULT 0,
+                last_played_at TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY(source, track_id)
+            );
+            CREATE TABLE IF NOT EXISTS daily_stats (
+                day TEXT PRIMARY KEY,
+                listened_ms INTEGER NOT NULL DEFAULT 0,
+                plays INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE INDEX IF NOT EXISTS idx_daemon_track_files_source_track
                 ON daemon_track_files(source, track_id);"
         )?;
@@ -142,6 +160,39 @@ impl Database {
 
     pub fn forget_daemon_track_file(&self, job_id: &str) -> anyhow::Result<()> {
         self.conn.execute("DELETE FROM daemon_track_files WHERE job_id = ?1", [job_id])?;
+        Ok(())
+    }
+
+    pub fn record_play_start(&self, source: &Source, track_id: &str, title: &str, artist: &str) -> anyhow::Result<()> {
+        let src = source_str(source);
+        self.conn.execute(
+            "INSERT INTO track_stats (source, track_id, title, artist, play_count)
+             VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(source, track_id) DO UPDATE SET play_count = play_count + 1,
+                 title = excluded.title, artist = excluded.artist, last_played_at = datetime('now')",
+            params![src, track_id, title, artist],
+        )?;
+        self.conn.execute(
+            "INSERT INTO daily_stats (day, plays) VALUES (date('now', 'localtime'), 1)
+             ON CONFLICT(day) DO UPDATE SET plays = plays + 1", [],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_listened(&self, source: &Source, track_id: &str, ms: u64) -> anyhow::Result<()> {
+        if ms == 0 { return Ok(()); }
+        self.conn.execute("UPDATE track_stats SET listened_ms = listened_ms + ?3 WHERE source = ?1 AND track_id = ?2", params![source_str(source), track_id, ms.min(i64::MAX as u64) as i64])?;
+        self.conn.execute("INSERT INTO daily_stats (day, listened_ms) VALUES (date('now', 'localtime'), ?1) ON CONFLICT(day) DO UPDATE SET listened_ms = listened_ms + ?1", params![ms.min(i64::MAX as u64) as i64])?;
+        Ok(())
+    }
+
+    pub fn record_completed(&self, source: &Source, track_id: &str) -> anyhow::Result<()> {
+        self.conn.execute("UPDATE track_stats SET completed_count = completed_count + 1 WHERE source = ?1 AND track_id = ?2", params![source_str(source), track_id])?;
+        Ok(())
+    }
+
+    pub fn record_skipped(&self, source: &Source, track_id: &str) -> anyhow::Result<()> {
+        self.conn.execute("UPDATE track_stats SET skip_count = skip_count + 1 WHERE source = ?1 AND track_id = ?2", params![source_str(source), track_id])?;
         Ok(())
     }
 

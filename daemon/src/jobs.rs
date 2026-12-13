@@ -174,6 +174,20 @@ impl AppState {
         Ok(db.get_liked()?)
     }
 
+    pub fn record_stats_event(&self, source: &str, track_id: &str, title: &str, artist: &str, event: &str, listened_ms: u64) -> anyhow::Result<()> {
+        let source = larp_core::api::Source::from_str(source)
+            .ok_or_else(|| anyhow::anyhow!("unknown source: {source}"))?;
+        let db = self.db.lock().unwrap();
+        match event {
+            "start" => db.record_play_start(&source, track_id, title, artist)?,
+            "listen" => db.record_listened(&source, track_id, listened_ms)?,
+            "complete" => db.record_completed(&source, track_id)?,
+            "skip" => db.record_skipped(&source, track_id)?,
+            _ => anyhow::bail!("unknown stats event"),
+        }
+        Ok(())
+    }
+
     pub fn playlists(&self) -> anyhow::Result<Vec<Playlist>> {
         self.db.lock().unwrap().get_playlists()
     }

@@ -96,6 +96,16 @@ enum DaemonAPI {
         return try decodeArray(obj["liked"])
     }
 
+    static func recordStats(source: String, trackId: String, title: String, artist: String, event: String, listenedMs: Int64 = 0) async {
+        guard let base = await AppSettings.shared.daemonBaseURL,
+              let data = try? JSONSerialization.data(withJSONObject: ["source": source, "track_id": trackId, "title": title, "artist": artist, "event": event, "listened_ms": listenedMs]) else { return }
+        var req = await AppSettings.shared.request(base.appendingPathComponent("api/stats/event"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
     // ============ playlists ============
 
     static func playlists() async throws -> [PlaylistInfo] {

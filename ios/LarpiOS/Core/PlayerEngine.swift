@@ -17,6 +17,7 @@ final class PlayerEngine: ObservableObject {
     @Published var duration: TimeInterval = 0
     @Published var repeatMode: RepeatMode = .off
     @Published var isShuffled = false
+    private var unshuffledQueue: [Track] = []
 
     var isShuffleOn: Bool { isShuffled }
     @Published var artwork: UIImage?
@@ -32,6 +33,7 @@ final class PlayerEngine: ObservableObject {
     private var itemStatusObservation: NSKeyValueObservation?
     private var artworkTask: Task<Void, Never>?
     private var retriedCorruptTracks = Set<String>()
+    private var statsPosition: TimeInterval = 0
 
     init() {
         configureAudioSession()
@@ -44,6 +46,7 @@ final class PlayerEngine: ObservableObject {
             let seconds = time.seconds
             DispatchQueue.main.async {
                 self?.currentTime = seconds
+                self?.flushStatsIfNeeded()
             }
         }
     }
@@ -70,6 +73,7 @@ final class PlayerEngine: ObservableObject {
         guard !tracks.isEmpty else { return }
         retriedCorruptTracks.removeAll()
         queue = tracks
+        unshuffledQueue = tracks
         currentIndex = min(max(index, 0), tracks.count - 1)
         loadCurrent()
     }
@@ -103,6 +107,8 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func playItem(_ url: URL, track: Track) {
+        statsPosition = 0
+        reportStats("start", track: track)
         let item = AVPlayerItem(url: url)
         itemStatusObservation?.invalidate()
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -221,6 +227,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func itemFinished() {
+        if let track = currentTrack { reportStats("complete", track: track); flushStats() }
         switch repeatMode {
         case .one:
             seek(to: 0)
@@ -234,6 +241,14 @@ final class PlayerEngine: ObservableObject {
 
     func shuffle() {
         guard queue.count > 1 else { return }
+        guard !isShuffled else {
+            let anchor = currentTrack?.searchKey
+            queue = unshuffledQueue
+            currentIndex = queue.firstIndex { $0.searchKey == anchor } ?? 0
+            isShuffled = false
+            return
+        }
+        unshuffledQueue = queue
         let anchor = currentTrack?.searchKey
         var rest = queue.filter { $0.searchKey != anchor }
         rest.shuffle()
@@ -247,6 +262,7 @@ final class PlayerEngine: ObservableObject {
 
     func next() {
         guard !queue.isEmpty else { return }
+        if currentTime > 3, let track = currentTrack { reportStats("skip", track: track); flushStats() }
         if currentIndex + 1 < queue.count {
             currentIndex += 1
             loadCurrent()
@@ -269,6 +285,7 @@ final class PlayerEngine: ObservableObject {
             return
         }
         if currentIndex > 0 {
+            if let track = currentTrack { reportStats("skip", track: track); flushStats() }
             currentIndex -= 1
             loadCurrent()
         } else {
@@ -278,6 +295,19 @@ final class PlayerEngine: ObservableObject {
             rpcHeartbeat = nil
             pushDiscordRPC()
         }
+    }
+
+    private func reportStats(_ event: String, track: Track, ms: Int64 = 0) {
+        Task { await DaemonAPI.recordStats(source: track.source, trackId: track.id, title: track.title, artist: track.artist, event: event, listenedMs: ms) }
+    }
+    private func flushStats() {
+        guard let track = currentTrack else { return }
+        let ms = Int64(max(0, currentTime - statsPosition) * 1000)
+        statsPosition = currentTime
+        if ms >= 1000 { reportStats("listen", track: track, ms: ms) }
+    }
+    private func flushStatsIfNeeded() {
+        if currentTime - statsPosition >= 15 { flushStats() }
     }
 
     /// Перейти на трек в очереди (из списка очереди).
@@ -355,6 +385,14 @@ final class PlayerEngine: ObservableObject {
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.previous() }
+            return .success
+        }
+        center.changeShuffleModeCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
+            Task { @MainActor in
+                let shouldShuffle = event.shuffleType != .off
+                if self?.isShuffled != shouldShuffle { self?.shuffle() }
+            }
             return .success
         }
         center.changePlaybackPositionCommand.addTarget { [weak self] event in

@@ -35,6 +35,24 @@ pub struct LikedQuery {
     pub source: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct StatsEventReq {
+    source: String,
+    track_id: String,
+    title: String,
+    artist: String,
+    event: String,
+    #[serde(default)]
+    listened_ms: u64,
+}
+
+pub async fn stats_event(State(state): State<Arc<AppState>>, Json(req): Json<StatsEventReq>) -> Response {
+    match state.record_stats_event(&req.source, &req.track_id, &req.title, &req.artist, &req.event, req.listened_ms) {
+        Ok(()) => ok_unit(),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
 fn err(e: anyhow::Error) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
